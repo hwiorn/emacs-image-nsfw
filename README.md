@@ -83,7 +83,11 @@ Then add to your Emacs config:
 
 | Command | Description |
 | --- | --- |
-| `M-x image-nsfw-mode` | Toggle automatic NSFW image filtering globally |
+| `M-x image-nsfw-mode` | Toggle automatic NSFW image filtering globally (ON / OFF) |
+| `M-x image-nsfw-local-mode` | Enable/disable NSFW filtering only in the current buffer |
+| `M-x image-nsfw-toggle-buffer` | Toggle NSFW filtering for the current buffer |
+| `M-x image-nsfw-disable-in-buffer` | Disable NSFW filtering in the current buffer (overrides global mode) |
+| `M-x image-nsfw-enable-in-buffer` | Re-enable NSFW filtering in the current buffer |
 | `M-x image-nsfw-toggle-image-at-point` | Toggle between obscured and original image at point |
 | `M-x image-nsfw-reveal-image-at-point` | Reveal the original unobscured image at point |
 | `M-x image-nsfw-blur-image-at-point` | Re-obscure the image at point |
@@ -118,6 +122,65 @@ Then add to your Emacs config:
 
 ;; Enable diagnostic logs in *Messages*
 (setq image-nsfw-debug t)
+```
+
+### Selective Filtering & Disabling (Reddit, Communities, Specific Buffers)
+
+You can either disable filtering where it is not needed, or restrict `image-nsfw` to run **only** in untrusted / community buffers (such as Reddit, RSS feeds, or web browsers).
+
+#### Option 1: Enable Only in Specific Modes (`image-nsfw-local-mode`)
+
+Do **not** enable global `image-nsfw-mode`; instead attach `image-nsfw-local-mode` to specific mode hooks:
+
+```elisp
+;; Run only in EWW, Elfeed, Gnus, and Reddit readers
+(dolist (hook '(eww-mode-hook
+                elfeed-show-mode-hook
+                gnus-article-mode-hook
+                reddigg-mode-hook))
+  (add-hook hook #'image-nsfw-local-mode))
+```
+
+#### Option 2: Global Mode Restricted to Reddit & Community URLs / Buffers
+
+Keep `image-nsfw-mode` enabled globally, and restrict it via `image-nsfw-included-url-regexps`, `image-nsfw-included-modes`, or `image-nsfw-included-buffer-regexps`:
+
+```elisp
+;; Only inspect images when viewing Reddit or community sites (EWW / Elfeed / Org files)
+(setq image-nsfw-included-url-regexps
+      '("reddit\\.com"
+        "redd\\.it"
+        "dcinside\\.com"
+        "clien\\.net"
+        "fmkorea\\.com"
+        "ruliweb\\.com"
+        "theqoo\\.net"))
+
+;; Or restrict by major mode / buffer name:
+;; (setq image-nsfw-included-modes '(eww-mode elfeed-show-mode reddigg-mode))
+;; (setq image-nsfw-included-buffer-regexps '("\\*eww" "reddit" "\\*elfeed-entry\\*"))
+
+(image-nsfw-mode 1)
+```
+
+#### Option 3: Disabling Globally, Per-Buffer, or Dynamically
+
+```elisp
+;; 1. Turn off globally
+(image-nsfw-mode -1)
+
+;; 2. Turn off only in the current buffer (interactive)
+;; M-x image-nsfw-disable-in-buffer   (or M-x image-nsfw-toggle-buffer)
+
+;; 3. Exclude trusted modes, buffer names, URLs, or local paths
+(setq image-nsfw-excluded-modes '(dashboard-mode prog-mode dired-mode)
+      image-nsfw-excluded-buffer-regexps '("\\*dashboard\\*")
+      image-nsfw-excluded-url-regexps '("github\\.com" "docs\\.emacs")
+      image-nsfw-excluded-path-regexps '("etc/images/" "/icons/" "/work/"))
+
+;; 4. Temporarily suppress in Lisp code
+(let ((image-nsfw-inhibit t))
+  (insert-image (create-image "trusted-photo.png")))
 ```
 
 ## Architecture

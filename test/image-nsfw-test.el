@@ -67,15 +67,48 @@
 
 (ert-deftest image-nsfw-test-exclusions ()
   "Vector image types, excluded modes, and excluded path regexps should be skipped."
-  (should (image-nsfw--excluded-p "icon.svg" 'svg nil))
-  (let ((major-mode 'dired-mode)
-        (image-nsfw-excluded-modes '(dired-mode)))
-    (should (image-nsfw--excluded-p "photo.png" 'png t)))
-  (let ((tmp (image-nsfw-test--write-temp-png)))
-    (unwind-protect
-        (let ((image-nsfw-excluded-path-regexps '("image-nsfw-test-")))
-          (should (image-nsfw--excluded-p tmp nil nil)))
-      (delete-file tmp))))
+  (let ((image-nsfw-mode t))
+    (should (image-nsfw--excluded-p "icon.svg" 'svg nil))
+    (with-temp-buffer
+      (text-mode)
+      (let ((image-nsfw-excluded-modes '(text-mode)))
+        (should (image-nsfw--excluded-p "photo.png" 'png t))))
+    (let ((tmp (image-nsfw-test--write-temp-png)))
+      (unwind-protect
+          (let ((image-nsfw-excluded-path-regexps '("image-nsfw-test-")))
+            (should (image-nsfw--excluded-p tmp nil nil)))
+        (delete-file tmp)))))
+
+(ert-deftest image-nsfw-test-scoping-and-disable ()
+  "Buffer-local mode, mode/URL allowlists, and per-buffer disable should work."
+  ;; 1. Local mode activates even when global mode is OFF
+  (unwind-protect
+      (with-temp-buffer
+        (image-nsfw-mode -1)
+        (should-not (image-nsfw--active-in-buffer-p))
+        (image-nsfw-local-mode 1)
+        (should (image-nsfw--active-in-buffer-p))
+        (should (advice-member-p #'image-nsfw--create-image-advice 'create-image))
+        (image-nsfw-disable-in-buffer)
+        (should-not (image-nsfw--active-in-buffer-p)))
+    (image-nsfw-mode -1))
+
+  ;; 2. Global mode with URL allowlist (e.g. Reddit & community sites only)
+  (unwind-protect
+      (with-temp-buffer
+        (image-nsfw-mode 1)
+        (setq-local eww-data (list :url "https://www.reddit.com/r/emacs/"))
+        (let ((image-nsfw-included-url-regexps '("reddit\\.com" "dcinside\\.com")))
+          (should (image-nsfw--active-in-buffer-p)))
+        (setq-local eww-data (list :url "https://gnu.org/software/emacs/"))
+        (let ((image-nsfw-included-url-regexps '("reddit\\.com" "dcinside\\.com")))
+          (should-not (image-nsfw--active-in-buffer-p)))
+        ;; 3. Per-buffer disable overrides global mode
+        (image-nsfw-disable-in-buffer)
+        (should-not (image-nsfw--active-in-buffer-p))
+        (image-nsfw-toggle-buffer)
+        (should (image-nsfw--active-in-buffer-p)))
+    (image-nsfw-mode -1)))
 
 (ert-deftest image-nsfw-test-mode-advice-lifecycle ()
   "Enabling and disabling `image-nsfw-mode' should manage `create-image' advice."

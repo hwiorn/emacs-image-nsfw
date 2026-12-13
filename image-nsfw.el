@@ -3,7 +3,7 @@
 ;; Author: Tim Lee <hwiorn@gmail.com>
 ;; Maintainer: Tim Lee <hwiorn@gmail.com>
 ;; URL: https://github.com/hwiorn/emacs-image-nsfw
-;; Version: 0.2.1
+;; Version: 0.2.2
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: multimedia, images, nsfw, privacy
 
@@ -150,9 +150,39 @@ When nil, searches the package directory, local Rust build output, and
   :type 'boolean
   :group 'image-nsfw)
 
-(defcustom image-nsfw-excluded-modes nil
-  "List of major modes where automatic NSFW filtering is disabled."
+(defcustom image-nsfw-included-modes nil
+  "When non-nil, global `image-nsfw-mode' only runs in these major modes.
+Matched via `derived-mode-p' (e.g. `(eww-mode elfeed-show-mode reddigg-mode)')."
   :type '(repeat symbol)
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-excluded-modes nil
+  "List of major modes where automatic NSFW filtering is disabled.
+Matched via `derived-mode-p'."
+  :type '(repeat symbol)
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-included-buffer-regexps nil
+  "When non-nil, global `image-nsfw-mode' only runs in matching buffer names.
+Example: `(\"\\\\*eww\" \"reddit\" \"\\\\*elfeed-entry\\\\*\")'."
+  :type '(repeat regexp)
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-excluded-buffer-regexps nil
+  "List of regular expressions matching buffer names exempt from filtering."
+  :type '(repeat regexp)
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-included-url-regexps nil
+  "When non-nil, global `image-nsfw-mode' only runs on matching page URLs.
+Inspects `eww-current-url', `elfeed-show-entry', or `buffer-file-name'.
+Example: `(\"reddit\\\\.com\" \"redd\\\\.it\" \"dcinside\\\\.com\" \"clien\\\\.net\")'."
+  :type '(repeat regexp)
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-excluded-url-regexps nil
+  "List of regular expressions matching page URLs exempt from NSFW filtering."
+  :type '(repeat regexp)
   :group 'image-nsfw)
 
 (defcustom image-nsfw-excluded-path-regexps nil
@@ -179,7 +209,14 @@ When nil, searches the package directory, local Rust build output, and
   "Image types skipped because they are vector/monochrome UI graphics.")
 
 (defvar image-nsfw-mode nil
-  "Non-nil when `image-nsfw-mode' is enabled.")
+  "Non-nil when global `image-nsfw-mode' is enabled.")
+
+(defvar-local image-nsfw-local-mode nil
+  "Non-nil when buffer-local `image-nsfw-local-mode' is enabled.")
+
+(defvar-local image-nsfw-inhibit nil
+  "When non-nil, disable automatic NSFW filtering in the current buffer.
+Can also be let-bound dynamically to temporarily suppress filtering.")
 
 (defvar image-nsfw--in-progress nil
   "Dynamic recursion guard to prevent `create-image' advice re-entry.")
@@ -423,16 +460,65 @@ With prefix argument FORCE, overwrite any existing model file."
         (image-nsfw-core-obscure-bytes file-or-data style strength)
       (image-nsfw-core-obscure-file (expand-file-name file-or-data) style strength))))
 
+(defun image-nsfw--current-buffer-url ()
+  "Return the URL associated with the current buffer, if any."
+  (cond
+   ((and (boundp 'eww-data) (listp eww-data) (plist-get eww-data :url))
+    (plist-get eww-data :url))
+   ((and (boundp 'eww-current-url) (stringp eww-current-url))
+    eww-current-url)
+   ((and (boundp 'elfeed-show-entry) elfeed-show-entry
+         (fboundp 'elfeed-entry-link))
+    (elfeed-entry-link elfeed-show-entry))
+   ((stringp buffer-file-name)
+    buffer-file-name)
+   (t nil)))
+
+(defun image-nsfw--matches-any-regexp-p (str regexps)
+  "Return non-nil if string STR matches any regexp in REGEXPS."
+  (and (stringp str)
+       (cl-some (lambda (re) (string-match-p re str)) regexps)))
+
+(defun image-nsfw--active-in-buffer-p ()
+  "Return non-nil if automatic NSFW filtering should run in the current buffer."
+  (cond
+   (image-nsfw-inhibit nil)
+   (image-nsfw-local-mode t)
+   ((not image-nsfw-mode) nil)
+   ((and image-nsfw-excluded-modes
+         (apply #'derived-mode-p image-nsfw-excluded-modes))
+    nil)
+   ((and image-nsfw-excluded-buffer-regexps
+         (image-nsfw--matches-any-regexp-p (buffer-name)
+                                            image-nsfw-excluded-buffer-regexps))
+    nil)
+   ((and image-nsfw-excluded-url-regexps
+         (image-nsfw--matches-any-regexp-p (image-nsfw--current-buffer-url)
+                                            image-nsfw-excluded-url-regexps))
+    nil)
+   ((and image-nsfw-included-modes
+         (not (apply #'derived-mode-p image-nsfw-included-modes)))
+    nil)
+   ((and image-nsfw-included-buffer-regexps
+         (not (image-nsfw--matches-any-regexp-p (buffer-name)
+                                                image-nsfw-included-buffer-regexps)))
+    nil)
+   ((and image-nsfw-included-url-regexps
+         (not (image-nsfw--matches-any-regexp-p (image-nsfw--current-buffer-url)
+                                                image-nsfw-included-url-regexps)))
+    nil)
+   (t t)))
+
 (defun image-nsfw--excluded-p (file-or-data type data-p)
   "Return non-nil if FILE-OR-DATA with TYPE and DATA-P should skip filtering."
-  (or (memq major-mode image-nsfw-excluded-modes)
+  (or (not (image-nsfw--active-in-buffer-p))
       (memq type image-nsfw--skip-types)
       (and (not data-p)
            (stringp file-or-data)
            (or (not (file-readable-p file-or-data))
                (string-match-p "\\.\\(svg\\|xbm\\|xpm\\|eps\\|ps\\)\\'" file-or-data)
-               (cl-some (lambda (re) (string-match-p re file-or-data))
-                        image-nsfw-excluded-path-regexps)))))
+               (image-nsfw--matches-any-regexp-p file-or-data
+                                                 image-nsfw-excluded-path-regexps)))))
 
 (defun image-nsfw--should-obscure-p (classification)
   "Return non-nil when CLASSIFICATION exceeds threshold and min-size."
@@ -480,8 +566,7 @@ Returns an alist with `nsfw', `normal', `width', `height', and optional
 
 (defun image-nsfw--create-image-advice (orig-fn file-or-data &optional type data-p &rest props)
   "Around-advice for `create-image' that obscures NSFW images automatically."
-  (if (or (not image-nsfw-mode)
-          image-nsfw--in-progress
+  (if (or image-nsfw--in-progress
           (not (stringp file-or-data))
           (image-nsfw--excluded-p file-or-data type data-p))
       (apply orig-fn file-or-data type data-p props)
@@ -626,15 +711,61 @@ Returns an alist with `nsfw', `normal', `width', `height', and optional
   (clrhash image-nsfw--cache)
   (message "[image-nsfw] Cache cleared"))
 
+(defun image-nsfw--sync-advice ()
+  "Install `create-image' advice when global or any local mode is active."
+  (if (or image-nsfw-mode
+          (cl-some (lambda (buf)
+                     (buffer-local-value 'image-nsfw-local-mode buf))
+                   (buffer-list)))
+      (advice-add 'create-image :around #'image-nsfw--create-image-advice)
+    (advice-remove 'create-image #'image-nsfw--create-image-advice)))
+
+;;;###autoload
+(defun image-nsfw-disable-in-buffer ()
+  "Disable automatic NSFW filtering in the current buffer."
+  (interactive)
+  (setq-local image-nsfw-inhibit t)
+  (when image-nsfw-local-mode
+    (image-nsfw-local-mode -1))
+  (message "[image-nsfw] Disabled in buffer %s" (buffer-name)))
+
+;;;###autoload
+(defun image-nsfw-enable-in-buffer ()
+  "Re-enable automatic NSFW filtering in the current buffer."
+  (interactive)
+  (setq-local image-nsfw-inhibit nil)
+  (unless image-nsfw-mode
+    (image-nsfw-local-mode 1))
+  (message "[image-nsfw] Enabled in buffer %s" (buffer-name)))
+
+;;;###autoload
+(defun image-nsfw-toggle-buffer ()
+  "Toggle automatic NSFW filtering for the current buffer."
+  (interactive)
+  (if (image-nsfw--active-in-buffer-p)
+      (image-nsfw-disable-in-buffer)
+    (image-nsfw-enable-in-buffer)))
+
+;;;###autoload
+(define-minor-mode image-nsfw-local-mode
+  "Buffer-local minor mode to detect and obscure NSFW images in this buffer.
+Use this when you want NSFW filtering only in selected buffers or modes
+(such as `eww-mode', `elfeed-show-mode', or Reddit/community buffers)
+without enabling global `image-nsfw-mode'."
+  :global nil
+  :group 'image-nsfw
+  :lighter " NSFW"
+  (when image-nsfw-local-mode
+    (setq-local image-nsfw-inhibit nil))
+  (image-nsfw--sync-advice))
+
 ;;;###autoload
 (define-minor-mode image-nsfw-mode
   "Global minor mode that automatically detects and obscures NSFW images."
   :global t
   :group 'image-nsfw
   :lighter " NSFW"
-  (if image-nsfw-mode
-      (advice-add 'create-image :around #'image-nsfw--create-image-advice)
-    (advice-remove 'create-image #'image-nsfw--create-image-advice)))
+  (image-nsfw--sync-advice))
 
 (provide 'image-nsfw)
 ;;; image-nsfw.el ends here
