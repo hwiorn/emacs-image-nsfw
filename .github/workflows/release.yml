@@ -23,11 +23,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
             lib_name: libimage_nsfw_core.so
             asset_name: image-nsfw-core-aarch64-unknown-linux-gnu.so
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             lib_name: libimage_nsfw_core.dylib
             asset_name: image-nsfw-core-aarch64-apple-darwin.dylib
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             lib_name: libimage_nsfw_core.dylib
             asset_name: image-nsfw-core-x86_64-apple-darwin.dylib
