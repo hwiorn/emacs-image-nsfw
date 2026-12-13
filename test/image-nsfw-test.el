@@ -42,9 +42,19 @@
   (let ((image-nsfw-release-version "latest"))
     (should (string-match-p "/releases/latest/download/image-nsfw-core-"
                             (image-nsfw--release-asset-url))))
-  (let ((image-nsfw-release-version "v0.1.0"))
-    (should (string-match-p "/releases/download/v0\\.1\\.0/image-nsfw-core-"
-                            (image-nsfw--release-asset-url)))))
+  (let ((image-nsfw-release-version "v0.2.0"))
+    (should (string-match-p "/releases/download/v0\\.2\\.0/image-nsfw-core-"
+                            (image-nsfw--release-asset-url))))
+  (let ((image-nsfw-model 'mobilenet)
+        (image-nsfw-model-file nil)
+        (image-nsfw-model-url nil))
+    (should (string-suffix-p "mobilenet_nsfw.onnx" (image-nsfw--resolved-model-path)))
+    (should (string-match-p "fyko/nsfw" (image-nsfw--resolved-model-url))))
+  (let ((image-nsfw-model 'vit-int8)
+        (image-nsfw-model-file nil)
+        (image-nsfw-model-url nil))
+    (should (string-suffix-p "model_quantized.onnx" (image-nsfw--resolved-model-path)))
+    (should (string-match-p "huggingface\\.co" (image-nsfw--resolved-model-url)))))
 
 (ert-deftest image-nsfw-test-threshold-and-min-size ()
   "Threshold and minimum size gating should behave predictably."

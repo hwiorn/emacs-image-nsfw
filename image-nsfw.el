@@ -3,7 +3,7 @@
 ;; Author: Tim Lee <hwiorn@gmail.com>
 ;; Maintainer: Tim Lee <hwiorn@gmail.com>
 ;; URL: https://github.com/hwiorn/emacs-image-nsfw
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: multimedia, images, nsfw, privacy
 
@@ -46,6 +46,7 @@
 (declare-function image-nsfw-core-version "image-nsfw-core")
 (declare-function image-nsfw-core-load-model "image-nsfw-core" (model-path))
 (declare-function image-nsfw-core-model-loaded-p "image-nsfw-core")
+(declare-function image-nsfw-core-model-layout "image-nsfw-core")
 (declare-function image-nsfw-core-classify-file "image-nsfw-core" (file-path))
 (declare-function image-nsfw-core-classify-bytes "image-nsfw-core" (data))
 (declare-function image-nsfw-core-obscure-file "image-nsfw-core" (file-path style strength))
@@ -99,16 +100,36 @@ Use \"latest\" for the newest release, or a specific tag such as \"v0.1.0\"."
   :type 'string
   :group 'image-nsfw)
 
-(defcustom image-nsfw-model-url
-  "https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_quantized.onnx"
-  "Direct download URL for the quantized NSFW ONNX model."
-  :type 'string
+(defconst image-nsfw-model-presets
+  '((mobilenet
+     :filename "mobilenet_nsfw.onnx"
+     :url "https://github.com/fyko/nsfw/releases/download/v0.3.0/model.onnx"
+     :description "MobileNetV2 (17.3 MB, fast, 5-class)")
+    (vit-int8
+     :filename "model_quantized.onnx"
+     :url "https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_quantized.onnx"
+     :description "Falconsai ViT-Base int8 quantized (87.3 MB, high accuracy, 2-class)"))
+  "Built-in ONNX model presets supported by `image-nsfw'.")
+
+(defcustom image-nsfw-model 'mobilenet
+  "Built-in ONNX NSFW model preset to use.
+`mobilenet' (default, 17.3 MB) is lightweight and fast for Emacs use.
+`vit-int8' (87.3 MB, Hugging Face) offers higher ViT accuracy at higher cost."
+  :type '(choice (const :tag "MobileNetV2 (17.3 MB, fast)" mobilenet)
+                 (const :tag "Falconsai ViT int8 (87.3 MB, Hugging Face)" vit-int8))
+  :group 'image-nsfw)
+
+(defcustom image-nsfw-model-url nil
+  "Explicit download URL for the ONNX model.
+When nil, resolved automatically from `image-nsfw-model' preset."
+  :type '(choice (const :tag "Preset default" nil)
+                 (string :tag "Custom ONNX model URL"))
   :group 'image-nsfw)
 
 (defcustom image-nsfw-model-file nil
   "Explicit path to the ONNX model file.
-When nil, defaults to `model_quantized.onnx' inside `image-nsfw-data-dir'."
-  :type '(choice (const :tag "Default in image-nsfw-data-dir" nil)
+When nil, resolved inside `image-nsfw-data-dir' according to `image-nsfw-model'."
+  :type '(choice (const :tag "Preset default in image-nsfw-data-dir" nil)
                  (file :tag "Custom ONNX model path"))
   :group 'image-nsfw)
 
@@ -165,6 +186,9 @@ When nil, searches the package directory, local Rust build output, and
 (defvar image-nsfw--module-loaded nil
   "Non-nil once `image-nsfw-core' dynamic module has been loaded.")
 
+(defvar image-nsfw--loaded-model-path nil
+  "Path of the ONNX model currently loaded in `image-nsfw-core'.")
+
 (defun image-nsfw--log (fmt &rest args)
   "Log formatted message FMT with ARGS when `image-nsfw-debug' is non-nil."
   (when image-nsfw-debug
@@ -199,10 +223,21 @@ When nil, searches the package directory, local Rust build output, and
                 image-nsfw-release-version
                 asset)))))
 
+(defun image-nsfw--model-preset ()
+  "Return the plist for the currently selected `image-nsfw-model'."
+  (or (alist-get image-nsfw-model image-nsfw-model-presets)
+      (error "Unknown `image-nsfw-model' preset: %S" image-nsfw-model)))
+
+(defun image-nsfw--resolved-model-url ()
+  "Return the resolved download URL for the active ONNX model."
+  (or image-nsfw-model-url
+      (plist-get (image-nsfw--model-preset) :url)))
+
 (defun image-nsfw--resolved-model-path ()
-  "Return the resolved path to the local quantized ONNX model."
+  "Return the resolved local path for the active ONNX model."
   (or image-nsfw-model-file
-      (expand-file-name "model_quantized.onnx" image-nsfw-data-dir)))
+      (expand-file-name (plist-get (image-nsfw--model-preset) :filename)
+                        image-nsfw-data-dir)))
 
 (defun image-nsfw--default-module-path ()
   "Return the default path for storing a downloaded dynamic module."
@@ -263,15 +298,38 @@ With prefix argument FORCE, overwrite any existing module."
 
 ;;;###autoload
 (defun image-nsfw-download-model (&optional force)
-  "Download the quantized NSFW ONNX model from Hugging Face.
+  "Download the configured NSFW ONNX model (`image-nsfw-model').
 With prefix argument FORCE, overwrite any existing model file."
   (interactive "P")
-  (let ((dest (image-nsfw--resolved-model-path)))
+  (let ((dest (image-nsfw--resolved-model-path))
+        (url (image-nsfw--resolved-model-url)))
     (if (and (not force) (file-readable-p dest))
         (progn
           (message "[image-nsfw] Model already exists at %s" dest)
           dest)
-      (image-nsfw--download-file image-nsfw-model-url dest "quantized ONNX model"))))
+      (image-nsfw--download-file url dest (format "%s ONNX model" image-nsfw-model)))))
+
+;;;###autoload
+(defun image-nsfw-select-model (model)
+  "Interactively switch `image-nsfw-model' to MODEL (`mobilenet' or `vit-int8')."
+  (interactive
+   (list (intern (completing-read
+                  "Select NSFW ONNX model: "
+                  (mapcar (lambda (entry) (symbol-name (car entry)))
+                          image-nsfw-model-presets)
+                  nil t))))
+  (setq image-nsfw-model model
+        image-nsfw-model-file nil
+        image-nsfw-model-url nil)
+  (clrhash image-nsfw--cache)
+  (let ((model-path (image-nsfw--resolved-model-path)))
+    (when (or (file-readable-p model-path) image-nsfw-auto-download)
+      (unless (file-readable-p model-path)
+        (image-nsfw-download-model))
+      (when (or image-nsfw--module-loaded (featurep 'image-nsfw-core))
+        (image-nsfw-core-load-model model-path))))
+  (message "[image-nsfw] Active model switched to %s (%s)"
+           model (plist-get (image-nsfw--model-preset) :description)))
 
 ;;;###autoload
 (defun image-nsfw-build-module ()
@@ -312,13 +370,15 @@ With prefix argument FORCE, overwrite any existing model file."
           (error "Native module not found; run `image-nsfw-download-module' or `image-nsfw-build-module'")))
       (module-load mod-path)
       (setq image-nsfw--module-loaded t)))
-  (unless (image-nsfw-core-model-loaded-p)
-    (let ((model-path (image-nsfw--resolved-model-path)))
+  (let ((model-path (image-nsfw--resolved-model-path)))
+    (unless (and (image-nsfw-core-model-loaded-p)
+                 (equal image-nsfw--loaded-model-path model-path))
       (unless (file-readable-p model-path)
         (if image-nsfw-auto-download
             (image-nsfw-download-model)
           (error "ONNX model not found at %s; run `image-nsfw-download-model'" model-path)))
-      (image-nsfw-core-load-model model-path)))
+      (image-nsfw-core-load-model model-path)
+      (setq image-nsfw--loaded-model-path model-path)))
   t)
 
 (defun image-nsfw--cache-key (file-or-data data-p)

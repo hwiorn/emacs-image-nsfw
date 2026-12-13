@@ -10,7 +10,10 @@ Automatic, fully local NSFW image detection and blurring for GNU Emacs — with 
 
 - **Automatic Global Filtering**: Works across `org-mode`, `eww`, `shr`, `gnus`, `elfeed`, `image-mode`, and any Emacs package that displays images via `create-image` (both file-backed and in-memory byte images).
 - **Zero External Runtime Dependencies**: No Python, no `image+`, no ImageMagick, no external `libonnxruntime` required. Inference and image obscuring run natively inside a single Rust dynamic module (`.dylib` / `.so` / `.dll`).
-- **Quantized ONNX Model Auto-Download**: Uses the int8 quantized [`onnx-community/nsfw_image_detection-ONNX`](https://huggingface.co/onnx-community/nsfw_image_detection-ONNX) model (~87 MB), automatically downloaded from Hugging Face on first use.
+- **Dual ONNX Model Support (`mobilenet` & `vit-int8`)**:
+  - **`mobilenet` (Default, ~17.3 MB)**: Lightweight MobileNetV2 (`fyko/nsfw`), fast CPU inference (~tens of ms per image) ideal for interactive Emacs browsing.
+  - **`vit-int8` (Optional, ~87.3 MB)**: Falconsai ViT-Base int8 quantized model from [`onnx-community/nsfw_image_detection-ONNX`](https://huggingface.co/onnx-community/nsfw_image_detection-ONNX) for higher classification accuracy.
+  - Switch anytime via `(setq image-nsfw-model 'vit-int8)` or `M-x image-nsfw-select-model`. The native module automatically detects NHWC vs NCHW layout and applies static-shape ONNX graph optimization (constant folding, Conv+BN fusion, SIMD weight packing).
 - **Prebuilt Native Module Auto-Download**: Precompiled dynamic modules for macOS (Apple Silicon & Intel), Linux (`x86_64` & `aarch64`), and Windows (`x86_64`) are built via GitHub Actions and automatically downloaded from GitHub Releases.
 - **Fast & Cached**: The ONNX model stays loaded in memory and classification results are cached by content hash or file metadata. Tiny UI icons (`< 48px`) and vector formats (`svg`, `xbm`, `xpm`) are skipped automatically.
 - **Interactive Reveal / Re-Blur**: Toggle any obscured image at point with `M-x image-nsfw-toggle-image-at-point`.
@@ -83,7 +86,8 @@ Then add to your Emacs config:
 | `M-x image-nsfw-blur-image-at-point` | Re-obscure the image at point |
 | `M-x image-nsfw-check-image` | Inspect an image file and display its NSFW/Normal scores |
 | `M-x image-nsfw-download-module` | Download (or re-download with `C-u`) the prebuilt dynamic module |
-| `M-x image-nsfw-download-model` | Download (or re-download with `C-u`) the quantized ONNX model |
+| `M-x image-nsfw-download-model` | Download (or re-download with `C-u`) the configured ONNX model |
+| `M-x image-nsfw-select-model` | Switch interactively between `mobilenet` (17.3 MB) and `vit-int8` (87.3 MB) |
 | `M-x image-nsfw-build-module` | Compile the native dynamic module locally with Cargo |
 | `M-x image-nsfw-clear-cache` | Clear the in-memory classification cache |
 

@@ -1,9 +1,9 @@
 EMACS ?= emacs
 CARGO ?= cargo
 RUST_DIR := rust
-MODEL_URL := https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_quantized.onnx
+MODEL_URL ?= https://github.com/fyko/nsfw/releases/download/v0.3.0/model.onnx
 DATA_DIR ?= $(HOME)/.emacs.d/image-nsfw
-MODEL_PATH ?= $(DATA_DIR)/model_quantized.onnx
+MODEL_PATH ?= $(DATA_DIR)/mobilenet_nsfw.onnx
 
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
