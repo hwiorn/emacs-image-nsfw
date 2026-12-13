@@ -1,0 +1,20 @@
+# Rust build artifacts
+/rust/target/
+
+# Compiled Emacs files & native modules
+*.elc
+*.eln
+*.so
+*.dylib
+*.dll
+
+# Downloaded models & test outputs
+*.onnx
+*.tmp
+
+# OS / editor artifacts
+.DS_Store
+*~
+\#*\#
+._*
+_git/

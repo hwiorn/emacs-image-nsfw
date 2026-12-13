@@ -1,0 +1,22 @@
+[package]
+name = "image-nsfw-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Tim Lee <hwiorn@gmail.com>"]
+description = "Native Emacs dynamic module for local ONNX NSFW image detection and obscuring"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/hwiorn/emacs-image-nsfw"
+
+[lib]
+name = "image_nsfw_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+emacs = "0.19"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+tract-onnx = "0.21"
+anyhow = "1.0"
+
+[profile.release]
+opt-level = 3
+strip = true
