@@ -1,6 +1,6 @@
 [package]
 name = "image-nsfw-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["Tim Lee <hwiorn@gmail.com>"]
 description = "Native Emacs dynamic module for local ONNX NSFW image detection and obscuring"

@@ -25,6 +25,7 @@ pub mod core_impl {
     use tract_onnx::prelude::*;
 
     const MODEL_IMAGE_SIZE: u32 = 224;
+    const MAX_OBSCURE_DIM: u32 = 512;
 
     type RunnableModel = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
@@ -290,37 +291,116 @@ pub mod core_impl {
         classify_dynamic_image(&img)
     }
 
+    #[derive(Debug, Clone)]
+    pub struct InspectResult {
+        pub normal: f64,
+        pub nsfw: f64,
+        pub width: u32,
+        pub height: u32,
+        pub skipped: bool,
+        pub obscured_png: Option<Vec<u8>>,
+    }
+
+    pub fn inspect_dynamic_image(
+        img: &DynamicImage,
+        min_size: u32,
+        threshold: f64,
+        style: &str,
+        strength: f32,
+    ) -> Result<InspectResult> {
+        let (width, height) = img.dimensions();
+        if width < min_size && height < min_size {
+            return Ok(InspectResult {
+                normal: 1.0,
+                nsfw: 0.0,
+                width,
+                height,
+                skipped: true,
+                obscured_png: None,
+            });
+        }
+
+        let res = classify_dynamic_image(img)?;
+        let obscured_png = if res.nsfw >= threshold {
+            Some(obscure_dynamic_image(img, style, strength)?)
+        } else {
+            None
+        };
+
+        Ok(InspectResult {
+            normal: res.normal,
+            nsfw: res.nsfw,
+            width: res.width,
+            height: res.height,
+            skipped: false,
+            obscured_png,
+        })
+    }
+
+    pub fn inspect_bytes(
+        bytes: &[u8],
+        min_size: u32,
+        threshold: f64,
+        style: &str,
+        strength: f32,
+    ) -> Result<InspectResult> {
+        let img = image::load_from_memory(bytes).context("Failed to decode image bytes")?;
+        inspect_dynamic_image(&img, min_size, threshold, style, strength)
+    }
+
+    pub fn inspect_file(
+        path: &str,
+        min_size: u32,
+        threshold: f64,
+        style: &str,
+        strength: f32,
+    ) -> Result<InspectResult> {
+        let img = image::open(path).with_context(|| format!("Failed to open image: {}", path))?;
+        inspect_dynamic_image(&img, min_size, threshold, style, strength)
+    }
+
+    /// Downscale large images to at most `MAX_OBSCURE_DIM` preserving aspect ratio.
+    fn downscale_for_obscure(img: &DynamicImage) -> (DynamicImage, f32) {
+        let (w, h) = img.dimensions();
+        let max_dim = w.max(h);
+        if max_dim <= MAX_OBSCURE_DIM {
+            return (img.clone(), 1.0);
+        }
+        let scale = (MAX_OBSCURE_DIM as f32) / (max_dim as f32);
+        let sw = ((w as f32) * scale).round().max(1.0) as u32;
+        let sh = ((h as f32) * scale).round().max(1.0) as u32;
+        let resized = if max_dim > MAX_OBSCURE_DIM * 2 {
+            // Fast 2-stage downscale for 2K/4K+ images
+            img.resize_exact(sw * 2, sh * 2, FilterType::Nearest)
+                .resize_exact(sw, sh, FilterType::Triangle)
+        } else {
+            img.resize_exact(sw, sh, FilterType::Triangle)
+        };
+        (resized, scale)
+    }
+
     /// Apply obscuring filter ("blur", "pixelate", or "solid") and encode as PNG bytes.
+    /// Large images are kept at <= 512px max dimension to avoid costly 4K PNG encoding.
     pub fn obscure_dynamic_image(img: &DynamicImage, style: &str, strength: f32) -> Result<Vec<u8>> {
         let strength = strength.clamp(1.0, 200.0);
+        let (working, scale) = downscale_for_obscure(img);
+        let (w, h) = working.dimensions();
+
         let obscured: DynamicImage = match style {
             "pixelate" => {
-                let (w, h) = img.dimensions();
-                let block = (strength as u32).max(2);
+                let block = ((strength * scale).round() as u32).max(2);
                 let small_w = (w / block).max(1);
                 let small_h = (h / block).max(1);
-                let down = img.resize_exact(small_w, small_h, FilterType::Triangle);
+                let down = working.resize_exact(small_w, small_h, FilterType::Triangle);
                 down.resize_exact(w, h, FilterType::Nearest)
             }
             "solid" => {
-                let (w, h) = img.dimensions();
                 let fill = Rgba([32, 32, 36, 255]);
                 DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, fill))
             }
             _ => {
-                let (w, h) = img.dimensions();
-                if w > 512 || h > 512 {
-                    let scale = 512.0 / (w.max(h) as f32);
-                    let sw = ((w as f32) * scale).round().max(1.0) as u32;
-                    let sh = ((h as f32) * scale).round().max(1.0) as u32;
-                    let scaled_sigma = (strength * scale).max(2.0);
-                    let blurred = img
-                        .resize_exact(sw, sh, FilterType::Triangle)
-                        .blur(scaled_sigma);
-                    blurred.resize_exact(w, h, FilterType::Triangle)
-                } else {
-                    img.blur(strength)
-                }
+                let scaled_sigma = (strength * scale).max(2.0);
+                working.blur(scaled_sigma)
             }
         };
 
@@ -421,6 +501,27 @@ fn classification_to_lisp<'e>(
     env.call(list, (p_nsfw, p_normal, p_width, p_height))
 }
 
+fn inspect_to_lisp<'e>(
+    env: &'e Env,
+    res: core_impl::InspectResult,
+) -> emacs::Result<Value<'e>> {
+    let cons = env.intern("cons")?;
+    let list = env.intern("list")?;
+
+    let p_nsfw = env.call(cons, (env.intern("nsfw")?, res.nsfw))?;
+    let p_normal = env.call(cons, (env.intern("normal")?, res.normal))?;
+    let p_width = env.call(cons, (env.intern("width")?, res.width as i64))?;
+    let p_height = env.call(cons, (env.intern("height")?, res.height as i64))?;
+    let p_skipped = env.call(cons, (env.intern("skipped")?, res.skipped))?;
+    let obscured_val = match res.obscured_png {
+        Some(ref png) => bytes_to_unibyte_value(env, png)?,
+        None => env.intern("nil")?,
+    };
+    let p_obscured = env.call(cons, (env.intern("obscured")?, obscured_val))?;
+
+    env.call(list, (p_nsfw, p_normal, p_width, p_height, p_skipped, p_obscured))
+}
+
 #[emacs::module(name = "image-nsfw-core", separator = "-")]
 fn init(_env: &Env) -> emacs::Result<()> {
     Ok(())
@@ -483,6 +584,45 @@ fn obscure_bytes<'e>(
     bytes_to_unibyte_value(env, &png)
 }
 
+#[defun]
+fn inspect_file<'e>(
+    env: &'e Env,
+    file_path: String,
+    min_size: i64,
+    threshold: f64,
+    style: String,
+    strength: f64,
+) -> emacs::Result<Value<'e>> {
+    let res = core_impl::inspect_file(
+        &file_path,
+        min_size.max(0) as u32,
+        threshold,
+        &style,
+        strength as f32,
+    )?;
+    inspect_to_lisp(env, res)
+}
+
+#[defun]
+fn inspect_bytes<'e>(
+    env: &'e Env,
+    data: Value<'e>,
+    min_size: i64,
+    threshold: f64,
+    style: String,
+    strength: f64,
+) -> emacs::Result<Value<'e>> {
+    let bytes = value_to_bytes(env, data)?;
+    let res = core_impl::inspect_bytes(
+        &bytes,
+        min_size.max(0) as u32,
+        threshold,
+        &style,
+        strength as f32,
+    )?;
+    inspect_to_lisp(env, res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::core_impl::*;
@@ -539,6 +679,24 @@ mod tests {
         let nchw = preprocess_image(&img, ModelLayout::NchwCentered);
         assert_eq!(nchw.shape(), &[1, 3, 224, 224]);
         assert!(nchw.as_slice::<f32>().unwrap().iter().all(|v| *v >= -1.001 && *v <= 1.001));
+    }
+
+    #[test]
+    fn test_obscure_large_image_caps_at_512px() {
+        let raw = sample_png_bytes(1600, 900);
+        let out = obscure_bytes(&raw, "blur", 18.0).unwrap();
+        let decoded = image::load_from_memory(&out).unwrap();
+        let (w, h) = decoded.dimensions();
+        assert_eq!(w, 512);
+        assert_eq!(h, 288);
+    }
+
+    #[test]
+    fn test_inspect_skips_tiny_image_without_model() {
+        let raw = sample_png_bytes(16, 16);
+        let res = inspect_bytes(&raw, 48, 0.6, "blur", 18.0).unwrap();
+        assert!(res.skipped);
+        assert!(res.obscured_png.is_none());
     }
 
     #[test]

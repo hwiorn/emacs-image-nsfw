@@ -15,7 +15,10 @@ Automatic, fully local NSFW image detection and blurring for GNU Emacs — with 
   - **`vit-int8` (Optional, ~87.3 MB)**: Falconsai ViT-Base int8 quantized model from [`onnx-community/nsfw_image_detection-ONNX`](https://huggingface.co/onnx-community/nsfw_image_detection-ONNX) for higher classification accuracy.
   - Switch anytime via `(setq image-nsfw-model 'vit-int8)` or `M-x image-nsfw-select-model`. The native module automatically detects NHWC vs NCHW layout and applies static-shape ONNX graph optimization (constant folding, Conv+BN fusion, SIMD weight packing).
 - **Prebuilt Native Module Auto-Download**: Precompiled dynamic modules for macOS (Apple Silicon & Intel), Linux (`x86_64` & `aarch64`), and Windows (`x86_64`) are built via GitHub Actions and automatically downloaded from GitHub Releases.
-- **Fast & Cached**: The ONNX model stays loaded in memory and classification results are cached by content hash or file metadata. Tiny UI icons (`< 48px`) and vector formats (`svg`, `xbm`, `xpm`) are skipped automatically.
+- **Fast, Single-Decode & Resolution-Capped Pipeline**:
+  - **Single-Decode FFI (`inspect`)**: Decodes each image once in Rust, exits early before ONNX inference for tiny UI icons (`< 48px`), runs static-shape optimized ONNX inference on a fast two-stage resized `224×224` tensor, and generates the obscured PNG in the same call when flagged.
+  - **Low-Res Obscuring (`<= 512px`)**: Large images (2K/4K+) are downscaled to at most `512px` (preserving aspect ratio) before blurring/pixelating and encoded directly without wasteful upscaling back to 4K — dramatically reducing PNG encoding time and Emacs memory usage.
+  - **In-Memory Caching**: The ONNX model stays loaded in memory and classification results are cached by content hash or file metadata. Vector formats (`svg`, `xbm`, `xpm`) are skipped automatically.
 - **Interactive Reveal / Re-Blur**: Toggle any obscured image at point with `M-x image-nsfw-toggle-image-at-point`.
 
 ## Requirements
@@ -124,10 +127,18 @@ Emacs (create-image advice in image-nsfw.el)
   │
   ├─► Skips vector formats (svg/xbm/xpm), excluded modes/paths
   ├─► Checks in-memory cache (SHA-256 or file mtime+size)
-  └─► Calls native Rust module (image-nsfw-core.{dylib,so,dll})
-        ├─► tract-onnx: runs quantized ViT ONNX model in-process
-        └─► image crate: applies Gaussian blur / pixelate / solid fill -> PNG bytes
+  └─► Single-decode FFI call to Rust module (image-nsfw-core.{dylib,so,dll})
+        ├─► Decodes image once; early-exits before ONNX if < min-size (48px)
+        ├─► Fast 2-stage resize -> 224x224 -> tract-onnx optimized graph (SIMD)
+        └─► If flagged: downscale <= 512px -> blur/pixelate/solid -> PNG bytes
 ```
+
+## Performance (Apple Silicon, Release Build)
+
+| Model | Size | Cold Load | `360×220` | `3840×2160` (4K, full decode + ONNX + 512px blur PNG) |
+| --- | --- | --- | --- | --- |
+| **`mobilenet` (Default)** | **17.3 MB** | **0.23s** | **~56ms** | **~227ms** (output ~2.8 KB) |
+| `vit-int8` (Optional) | 87.3 MB | 2.23s | ~1.55s | ~1.7s |
 
 ## Development & Testing
 

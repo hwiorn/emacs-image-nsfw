@@ -3,7 +3,7 @@
 ;; Author: Tim Lee <hwiorn@gmail.com>
 ;; Maintainer: Tim Lee <hwiorn@gmail.com>
 ;; URL: https://github.com/hwiorn/emacs-image-nsfw
-;; Version: 0.2.0
+;; Version: 0.2.1
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: multimedia, images, nsfw, privacy
 
@@ -51,6 +51,10 @@
 (declare-function image-nsfw-core-classify-bytes "image-nsfw-core" (data))
 (declare-function image-nsfw-core-obscure-file "image-nsfw-core" (file-path style strength))
 (declare-function image-nsfw-core-obscure-bytes "image-nsfw-core" (data style strength))
+(declare-function image-nsfw-core-inspect-file "image-nsfw-core"
+                  (file-path min-size threshold style strength))
+(declare-function image-nsfw-core-inspect-bytes "image-nsfw-core"
+                  (data min-size threshold style strength))
 
 (defgroup image-nsfw nil
   "Automatic local NSFW image detection and obscuring for Emacs."
@@ -439,6 +443,41 @@ With prefix argument FORCE, overwrite any existing model file."
              (>= h image-nsfw-min-size))
          (>= nsfw image-nsfw-threshold))))
 
+(defun image-nsfw--inspect (file-or-data data-p)
+  "Single-decode inspect of FILE-OR-DATA: min-size check, ONNX, and obscure.
+Returns an alist with `nsfw', `normal', `width', `height', and optional
+`obscured' PNG bytes when the image exceeds `image-nsfw-threshold'."
+  (image-nsfw-ensure-ready)
+  (let* ((key (image-nsfw--cache-key file-or-data data-p))
+         (cached (and key (gethash key image-nsfw--cache))))
+    (if cached
+        (if (image-nsfw--should-obscure-p cached)
+            (cons (cons 'obscured (image-nsfw--obscure file-or-data data-p)) cached)
+          cached)
+      (if (fboundp (if data-p
+                       'image-nsfw-core-inspect-bytes
+                     'image-nsfw-core-inspect-file))
+          (let* ((style (symbol-name image-nsfw-style))
+                 (strength (float image-nsfw-strength))
+                 (res (if data-p
+                          (image-nsfw-core-inspect-bytes
+                           file-or-data image-nsfw-min-size (float image-nsfw-threshold)
+                           style strength)
+                        (image-nsfw-core-inspect-file
+                         (expand-file-name file-or-data) image-nsfw-min-size
+                         (float image-nsfw-threshold) style strength)))
+                 (summary (list (cons 'nsfw (alist-get 'nsfw res 0.0))
+                                (cons 'normal (alist-get 'normal res 1.0))
+                                (cons 'width (alist-get 'width res 0))
+                                (cons 'height (alist-get 'height res 0)))))
+            (when key
+              (image-nsfw--cache-put key summary))
+            res)
+        (let ((res (image-nsfw--classify file-or-data data-p)))
+          (if (image-nsfw--should-obscure-p res)
+              (cons (cons 'obscured (image-nsfw--obscure file-or-data data-p)) res)
+            res))))))
+
 (defun image-nsfw--create-image-advice (orig-fn file-or-data &optional type data-p &rest props)
   "Around-advice for `create-image' that obscures NSFW images automatically."
   (if (or (not image-nsfw-mode)
@@ -448,15 +487,16 @@ With prefix argument FORCE, overwrite any existing model file."
       (apply orig-fn file-or-data type data-p props)
     (let ((image-nsfw--in-progress t))
       (condition-case err
-          (let ((result (image-nsfw--classify file-or-data data-p)))
-            (image-nsfw--log "score=%.4f (w=%d h=%d) target=%s"
+          (let* ((result (image-nsfw--inspect file-or-data data-p))
+                 (obscured-bytes (alist-get 'obscured result)))
+            (image-nsfw--log "score=%.4f (w=%d h=%d skipped=%s) target=%s"
                              (alist-get 'nsfw result 0.0)
                              (alist-get 'width result 0)
                              (alist-get 'height result 0)
+                             (if (alist-get 'skipped result) "t" "nil")
                              (if data-p "<bytes>" file-or-data))
-            (if (image-nsfw--should-obscure-p result)
-                (let* ((obscured-bytes (image-nsfw--obscure file-or-data data-p))
-                       (img (apply orig-fn obscured-bytes 'png t props)))
+            (if obscured-bytes
+                (let ((img (apply orig-fn obscured-bytes 'png t props)))
                   (when (consp img)
                     (plist-put (cdr img) :image-nsfw-obscured t)
                     (plist-put (cdr img) :image-nsfw-score (alist-get 'nsfw result 0.0))
